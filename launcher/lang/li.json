@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Verplichte aafhenkelikhede waere automatisch geïnstalleerd.",
   "Incompatible": "Neet compatibel",
   "Works with my build": "Wirk mit mien versie",
-  "Couldn't load dependencies.": "Kós de aafhenkelikhede neet laje."
+  "Couldn't load dependencies.": "Kós de aafhenkelikhede neet laje.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

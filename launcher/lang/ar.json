@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "تُثبّت التبعيات المطلوبة تلقائيًا.",
   "Incompatible": "غير متوافق",
   "Works with my build": "يعمل مع إصداري",
-  "Couldn't load dependencies.": "تعذّر تحميل التبعيات."
+  "Couldn't load dependencies.": "تعذّر تحميل التبعيات.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

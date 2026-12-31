@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "وابستگی‌های ضروری خودکار نصب می‌شوند.",
   "Incompatible": "ناسازگار",
   "Works with my build": "با نسخهٔ من کار می‌کند",
-  "Couldn't load dependencies.": "بارگیری وابستگی‌ها ممکن نشد."
+  "Couldn't load dependencies.": "بارگیری وابستگی‌ها ممکن نشد.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

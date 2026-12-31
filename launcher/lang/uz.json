@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Majburiy bog‘liqliklar avtomatik o‘rnatiladi.",
   "Incompatible": "Mos emas",
   "Works with my build": "Mening versiyam bilan ishlaydi",
-  "Couldn't load dependencies.": "Bog‘liqliklarni yuklab bo‘lmadi."
+  "Couldn't load dependencies.": "Bog‘liqliklarni yuklab bo‘lmadi.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

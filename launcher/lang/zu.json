@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Okudingekayo kufakwa ngokuzenzakalela.",
   "Incompatible": "Akuhambisani",
   "Works with my build": "Isebenza nenguqulo yami",
-  "Couldn't load dependencies.": "Ayikwazanga ukulayisha okuncike kukho."
+  "Couldn't load dependencies.": "Ayikwazanga ukulayisha okuncike kukho.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

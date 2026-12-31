@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Обавезне зависности се аутоматски инсталирају.",
   "Incompatible": "Некомпатибилно",
   "Works with my build": "Ради са мојом верзијом",
-  "Couldn't load dependencies.": "Учитавање зависности није успело."
+  "Couldn't load dependencies.": "Учитавање зависности није успело.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

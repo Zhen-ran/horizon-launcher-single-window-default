@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "A kötelező függőségek automatikusan települnek.",
   "Incompatible": "Nem kompatibilis",
   "Works with my build": "Működik a saját verziómmal",
-  "Couldn't load dependencies.": "Nem sikerült betölteni a függőségeket."
+  "Couldn't load dependencies.": "Nem sikerült betölteni a függőségeket.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

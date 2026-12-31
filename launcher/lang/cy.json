@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Gosodir dibyniaethau gofynnol yn awtomatig.",
   "Incompatible": "Anghydnaws",
   "Works with my build": "Yn gweithio gyda’m fersiwn i",
-  "Couldn't load dependencies.": "Methu llwytho’r dibyniaethau."
+  "Couldn't load dependencies.": "Methu llwytho’r dibyniaethau.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

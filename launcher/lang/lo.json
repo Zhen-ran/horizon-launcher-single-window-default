@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "ສ່ວນທີ່ຈຳເປັນຈະຖືກຕິດຕັ້ງອັດຕະໂນມັດ.",
   "Incompatible": "ບໍ່ເຂົ້າກັນ",
   "Works with my build": "ໃຊ້ກັບເວີຊັນຂອງຂ້ອຍໄດ້",
-  "Couldn't load dependencies.": "ໂຫຼດສ່ວນທີ່ເພິ່ງພາບໍ່ໄດ້."
+  "Couldn't load dependencies.": "ໂຫຼດສ່ວນທີ່ເພິ່ງພາບໍ່ໄດ້.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

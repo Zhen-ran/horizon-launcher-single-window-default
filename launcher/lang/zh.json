@@ -2373,5 +2373,7 @@
   "1 native mod will be tried.": "将尝试使用 1 个原生模组。",
   "{count} native mods will be tried.": "将尝试使用 {count} 个原生模组。",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "正在发送报告，因此未删除任何内容。请稍后重试。",
-  "Nothing was deleted, as the uploads could not be paused: {error}": "无法暂停上传，因此未删除任何内容：{error}"
+  "Nothing was deleted, as the uploads could not be paused: {error}": "无法暂停上传，因此未删除任何内容：{error}",
+  "Horizon Launcher is already open.": "Horizon 启动器已打开。",
+  "OK": "确定"
 }

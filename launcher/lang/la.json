@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Quae necessaria sunt sponte instituuntur.",
   "Incompatible": "Incongruens",
   "Works with my build": "Cum mea versione operatur",
-  "Couldn't load dependencies.": "Quibus nititur onerari non potuerunt."
+  "Couldn't load dependencies.": "Quibus nititur onerari non potuerunt.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

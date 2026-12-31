@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Staliet e vez an amzalc’hioù ret ent emgefreek.",
   "Incompatible": "Dikenglotus",
   "Works with my build": "Mont a ra gant ma handelv",
-  "Couldn't load dependencies.": "N’haller ket kargañ an amzalc’hioù."
+  "Couldn't load dependencies.": "N’haller ket kargañ an amzalc’hioù.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

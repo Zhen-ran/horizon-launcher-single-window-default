@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "תלויות חובה מותקנות אוטומטית.",
   "Incompatible": "לא תואם",
   "Works with my build": "עובד עם הגרסה שלי",
-  "Couldn't load dependencies.": "טעינת התלויות נכשלה."
+  "Couldn't load dependencies.": "טעינת התלויות נכשלה.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

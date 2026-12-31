@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Pakolliset riippuvuudet asennetaan automaattisesti.",
   "Incompatible": "Yhteensopimaton",
   "Works with my build": "Toimii versiollani",
-  "Couldn't load dependencies.": "Riippuvuuksia ei voitu ladata."
+  "Couldn't load dependencies.": "Riippuvuuksia ei voitu ladata.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

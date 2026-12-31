@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Мотлаҡ бәйлелектәр автоматик рәүештә урынлаштырыла.",
   "Incompatible": "Ярашмай",
   "Works with my build": "Минең версиям менән эшләй",
-  "Couldn't load dependencies.": "Бәйлелектәрҙе йөкләп булманы."
+  "Couldn't load dependencies.": "Бәйлелектәрҙе йөкләп булманы.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

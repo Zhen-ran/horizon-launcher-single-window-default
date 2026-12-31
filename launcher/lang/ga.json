@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Suiteáiltear na spleáchais riachtanacha go huathoibríoch.",
   "Incompatible": "Neamh-chomhoiriúnach",
   "Works with my build": "Oibríonn sé le mo leagan",
-  "Couldn't load dependencies.": "Níorbh fhéidir na spleáchais a lódáil."
+  "Couldn't load dependencies.": "Níorbh fhéidir na spleáchais a lódáil.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

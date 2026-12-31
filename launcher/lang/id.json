@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Dependensi wajib dipasang secara otomatis.",
   "Incompatible": "Tidak kompatibel",
   "Works with my build": "Berfungsi dengan versi saya",
-  "Couldn't load dependencies.": "Tidak dapat memuat dependensi."
+  "Couldn't load dependencies.": "Tidak dapat memuat dependensi.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

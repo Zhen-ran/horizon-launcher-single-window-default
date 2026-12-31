@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Kebergantungan wajib dipasang secara automatik.",
   "Incompatible": "Tidak serasi",
   "Works with my build": "Berfungsi dengan binaan saya",
-  "Couldn't load dependencies.": "Tidak dapat memuatkan kebergantungan."
+  "Couldn't load dependencies.": "Tidak dapat memuatkan kebergantungan.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

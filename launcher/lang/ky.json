@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Милдеттүү көз карандылыктар автоматтык түрдө орнотулат.",
   "Incompatible": "Шайкеш эмес",
   "Works with my build": "Менин версиям менен иштейт",
-  "Couldn't load dependencies.": "Көз карандылыктарды жүктөө мүмкүн болгон жок."
+  "Couldn't load dependencies.": "Көз карандылыктарды жүктөө мүмкүн болгон жок.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

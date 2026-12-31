@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Påkrævede afhængigheder installeres automatisk.",
   "Incompatible": "Inkompatibel",
   "Works with my build": "Virker med min version",
-  "Couldn't load dependencies.": "Kunne ikke indlæse afhængigheder."
+  "Couldn't load dependencies.": "Kunne ikke indlæse afhængigheder.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

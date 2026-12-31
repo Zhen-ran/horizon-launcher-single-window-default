@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Las dependéncias obligatòrias s’installan automaticament.",
   "Incompatible": "Incompatible",
   "Works with my build": "Fonciona amb ma version",
-  "Couldn't load dependencies.": "Impossible de cargar las dependéncias."
+  "Couldn't load dependencies.": "Impossible de cargar las dependéncias.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

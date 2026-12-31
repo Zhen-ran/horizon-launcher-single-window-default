@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Vereiste afhanklikhede word outomaties geïnstalleer.",
   "Incompatible": "Onversoenbaar",
   "Works with my build": "Werk met my weergawe",
-  "Couldn't load dependencies.": "Kon nie afhanklikhede laai nie."
+  "Couldn't load dependencies.": "Kon nie afhanklikhede laai nie.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

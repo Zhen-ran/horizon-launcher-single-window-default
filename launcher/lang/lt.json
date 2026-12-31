@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Privalomos priklausomybės įdiegiamos automatiškai.",
   "Incompatible": "Nesuderinama",
   "Works with my build": "Veikia su mano versija",
-  "Couldn't load dependencies.": "Nepavyko įkelti priklausomybių."
+  "Couldn't load dependencies.": "Nepavyko įkelti priklausomybių.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Nahitaezko mendekotasunak automatikoki instalatzen dira.",
   "Incompatible": "Bateraezina",
   "Works with my build": "Nire bertsioarekin dabil",
-  "Couldn't load dependencies.": "Ezin izan dira mendekotasunak kargatu."
+  "Couldn't load dependencies.": "Ezin izan dira mendekotasunak kargatu.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

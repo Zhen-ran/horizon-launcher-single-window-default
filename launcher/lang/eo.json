@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Devigaj dependaĵoj instaliĝas aŭtomate.",
   "Incompatible": "Nekongrua",
   "Works with my build": "Funkcias kun mia versio",
-  "Couldn't load dependencies.": "Ne eblis ŝargi la dependaĵojn."
+  "Couldn't load dependencies.": "Ne eblis ŝargi la dependaĵojn.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

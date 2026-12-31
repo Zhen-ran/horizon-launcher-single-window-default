@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Łe dipendense obligatorie łe se instała in automàtego.",
   "Incompatible": "Inconpatibiłe",
   "Works with my build": "El funsiona co ła me version",
-  "Couldn't load dependencies.": "No se ga podesto cargar łe dipendense."
+  "Couldn't load dependencies.": "No se ga podesto cargar łe dipendense.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

@@ -35,6 +35,9 @@ pub(super) struct Cli {
     /// Print JSON instead of text, where a command has something to report
     #[arg(long, global = true)]
     pub(super) json: bool,
+    /// Open another window even when the launcher is already open
+    #[arg(long, global = true)]
+    pub(super) new_window: bool,
     #[command(subcommand)]
     pub(super) command: Option<Cmd>,
 }

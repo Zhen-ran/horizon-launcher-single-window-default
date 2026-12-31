@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Dependențele obligatorii se instalează automat.",
   "Incompatible": "Incompatibil",
   "Works with my build": "Funcționează cu versiunea mea",
-  "Couldn't load dependencies.": "Nu s-au putut încărca dependențele."
+  "Couldn't load dependencies.": "Nu s-au putut încărca dependențele.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

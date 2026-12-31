@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "სავალდებულო დამოკიდებულებები ავტომატურად დაყენდება.",
   "Incompatible": "შეუთავსებელი",
   "Works with my build": "მუშაობს ჩემს ვერსიასთან",
-  "Couldn't load dependencies.": "დამოკიდებულებების ჩატვირთვა ვერ მოხერხდა."
+  "Couldn't load dependencies.": "დამოკიდებულებების ჩატვირთვა ვერ მოხერხდა.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

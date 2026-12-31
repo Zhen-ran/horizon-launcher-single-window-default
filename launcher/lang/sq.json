@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Varësitë e detyrueshme instalohen automatikisht.",
   "Incompatible": "I papajtueshëm",
   "Works with my build": "Punon me versionin tim",
-  "Couldn't load dependencies.": "Nuk u ngarkuan dot varësitë."
+  "Couldn't load dependencies.": "Nuk u ngarkuan dot varësitë.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

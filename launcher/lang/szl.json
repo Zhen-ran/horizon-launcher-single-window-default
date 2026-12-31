@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Wymŏgane zŏleżności instalujōm sie autōmatycznie.",
   "Incompatible": "Niyzgodne",
   "Works with my build": "Funguje z mojōm wersyjōm",
-  "Couldn't load dependencies.": "Niy szło wgrać zŏleżności."
+  "Couldn't load dependencies.": "Niy szło wgrać zŏleżności.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Lis dipendencis obligatoris a vegnin instaladis in automatic.",
   "Incompatible": "Incompatibil",
   "Works with my build": "Al funzione cu la mê version",
-  "Couldn't load dependencies.": "Impussibil cjariâ lis dipendencis."
+  "Couldn't load dependencies.": "Impussibil cjariâ lis dipendencis.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

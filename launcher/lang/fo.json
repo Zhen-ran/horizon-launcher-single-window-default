@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Kravdar bindingar verða lagdar inn sjálvvirkandi.",
   "Incompatible": "Ósambærilegt",
   "Works with my build": "Virkar við mínari útgávu",
-  "Couldn't load dependencies.": "Fekk ikki lisið bindingarnar inn."
+  "Couldn't load dependencies.": "Fekk ikki lisið bindingarnar inn.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Булгуччулаах тутуллуулар аптамаатынан туруоруллаллар.",
   "Incompatible": "Сөп түбэспэт",
   "Works with my build": "Мин барылбын кытта үлэлиир",
-  "Couldn't load dependencies.": "Тутуллуулары хачайдаан ылар табыллыбата."
+  "Couldn't load dependencies.": "Тутуллуулары хачайдаан ылар табыллыбата.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

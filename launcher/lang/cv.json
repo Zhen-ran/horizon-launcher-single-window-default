@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Кирлӗ пӑхӑнулӑхсем автоматла вырнаҫаҫҫӗ.",
   "Incompatible": "Килӗшмест",
   "Works with my build": "Ман версипе ӗҫлет",
-  "Couldn't load dependencies.": "Пӑхӑнулӑхсене тиесе илеймерӗмӗр."
+  "Couldn't load dependencies.": "Пӑхӑнулӑхсене тиесе илеймерӗмӗр.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

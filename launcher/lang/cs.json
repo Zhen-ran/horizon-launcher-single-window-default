@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Povinné závislosti se nainstalují automaticky.",
   "Incompatible": "Nekompatibilní",
   "Works with my build": "Funguje s mým sestavením",
-  "Couldn't load dependencies.": "Závislosti se nepodařilo načíst."
+  "Couldn't load dependencies.": "Závislosti se nepodařilo načíst.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

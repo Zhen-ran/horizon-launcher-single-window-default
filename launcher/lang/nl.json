@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Vereiste afhankelijkheden worden automatisch geïnstalleerd.",
   "Incompatible": "Incompatibel",
   "Works with my build": "Werkt met mijn build",
-  "Couldn't load dependencies.": "Kan afhankelijkheden niet laden."
+  "Couldn't load dependencies.": "Kan afhankelijkheden niet laden.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }

@@ -1418,5 +1418,7 @@
   "Required dependencies are installed automatically.": "Nauðsynlegir þættir eru settir upp sjálfkrafa.",
   "Incompatible": "Ósamhæft",
   "Works with my build": "Virkar með minni útgáfu",
-  "Couldn't load dependencies.": "Ekki tókst að hlaða háðum þáttum."
+  "Couldn't load dependencies.": "Ekki tókst að hlaða háðum þáttum.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK"
 }
