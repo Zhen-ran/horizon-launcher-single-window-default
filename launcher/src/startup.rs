@@ -68,10 +68,11 @@ fn read_pid_at(path: &std::path::Path) -> Option<u32> {
         .and_then(|line| line.trim().parse().ok())
 }
 
-/// Whether process `pid` is running, for telling a live pending survivor from
-/// one that died waiting (its claim then settles nothing). One this user may not
-/// look at counts as running. The lock file itself is the authority while a
-/// holder lives; this is only for claims beside it, which no lock protects.
+/// Whether process `pid` is running, for telling a live lock holder from one
+/// that died (a stale pid file then settles nothing). One this user may not
+/// look at counts as running. Pending claims beside the lock carry their own
+/// proof instead: the claimant holds its claim file locked for its life
+/// (`pending_claim_is_live`).
 #[cfg(windows)]
 fn pid_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{
@@ -110,11 +111,14 @@ fn pid_alive(_pid: u32) -> bool {
     false
 }
 
-/// The pending-survivor claims beside the lock: one empty file per claimant,
-/// named by its pid in `launcher.pending.d`. Per-pid files, so several launches
-/// that opened anyway can each stay discoverable without overwriting one
-/// another's claim, and a claimant removes only its own entry when it takes
-/// the lock.
+/// The pending-survivor claims beside the lock: one file per claimant, named
+/// by its pid in `launcher.pending.d` and locked by the claimant for its life.
+/// Per-pid files, so several launches that opened anyway can each stay
+/// discoverable without overwriting one another's claim, and a claimant
+/// removes only its own entry when it takes the lock. The held lock is the
+/// proof a claim is a live launcher: a leftover claim file, even one named
+/// for a pid a reboot or PID reuse handed to an unrelated live process,
+/// locks for nobody and proves nothing.
 fn pending_dir(lock_path: &std::path::Path) -> std::path::PathBuf {
     lock_path.with_extension("pending.d")
 }
@@ -146,11 +150,36 @@ fn pending_claims(lock_path: &std::path::Path) -> Vec<u32> {
         .collect()
 }
 
+/// Whether the claim named `pid` is a live launcher's: its file is locked by
+/// the claimant for its lifetime, so a claim only counts while that lock is
+/// held. Taking the probe lock succeeds exactly when nobody holds the claim
+/// (the claimant died waiting, or the file is a leftover an unrelated process
+/// now owns the pid of): such a claim settles nothing.
+fn pending_claim_is_live(lock_path: &std::path::Path, pid: u32) -> bool {
+    let path = pending_dir(lock_path).join(pid.to_string());
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(false)
+        .open(&path)
+    else {
+        return false;
+    };
+    match file.try_lock() {
+        // We took it: no claimant holds this claim.
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
+}
+
 /// The live pending survivor waiting beside the lock, when there is one other
 /// than this launch. A claim by a launch that died waiting is not one: it will
 /// never open a window.
 fn live_pending_survivor(lock_path: &std::path::Path) -> Option<u32> {
-    pending_reuse(&pending_claims(lock_path), std::process::id(), pid_alive)
+    pending_reuse(&pending_claims(lock_path), std::process::id(), |pid| {
+        pending_claim_is_live(lock_path, pid)
+    })
 }
 
 /// Claims this launch's survivor place beside the lock, for a launch that
@@ -160,12 +189,23 @@ fn live_pending_survivor(lock_path: &std::path::Path) -> Option<u32> {
 /// instead of taking the lock in the gap where the old holder closed and this
 /// launch has not woken yet. Every watching launch claims its own entry, so
 /// when several opened anyway, the death of the first claimant does not hide
-/// the next survivor. Fail-open like the lock itself: a claim that cannot be
-/// written changes nothing.
-fn claim_pending_survivor(lock_path: &std::path::Path) {
+/// the next survivor. The returned file is the claim itself, locked for this
+/// launch's life: dropping it (or this process ending) frees the claim, so a
+/// leftover file is never mistaken for a survivor. Fail-open like the lock
+/// itself: a claim that cannot be written or taken changes nothing.
+fn claim_pending_survivor(lock_path: &std::path::Path) -> Option<std::fs::File> {
     let dir = pending_dir(lock_path);
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = std::fs::File::create_new(dir.join(std::process::id().to_string()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(std::process::id().to_string()))
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
     }
 }
 
@@ -191,11 +231,14 @@ fn take_launcher_lock_for_ordinary(lock_path: &std::path::Path) -> LauncherGate 
                 LauncherGate::PendingSurvivor(pid)
             }
             None => {
-                // Claims by launches that died waiting settle nothing: clear
-                // them so they are not mistaken for survivors later.
+                // Claims no live launcher holds settle nothing: a claimant
+                // that died waiting, or a leftover file (named, after a
+                // reboot, for a pid an unrelated live process now owns).
+                // Clear them so they are not mistaken for survivors later;
+                // this launch opens normally beside the empty lock.
                 let dir = pending_dir(lock_path);
                 for pid in pending_claims(lock_path) {
-                    if pid != std::process::id() && !pid_alive(pid) {
+                    if pid != std::process::id() && !pending_claim_is_live(lock_path, pid) {
                         let _ = std::fs::remove_file(dir.join(pid.to_string()));
                     }
                 }
@@ -383,6 +426,27 @@ fn read_focus_nonce(path: &std::path::Path) -> Option<String> {
     read_focus_request(path).map(|(nonce, _)| nonce)
 }
 
+/// The nonce this window should handle now, when a request read from the file
+/// is its to handle: complete (its target line has landed) and addressed to
+/// `me`, and not already handled (`seen`). A request seen mid-write — nonce
+/// landed, target pid not yet — is not consumed, so the completed request
+/// with the same nonce is still handled once it lands; a request addressed
+/// to another window is left for that window alone.
+fn focus_request_to_handle(
+    seen: &Option<String>,
+    request: &(String, Option<u32>),
+    me: u32,
+) -> Option<String> {
+    let (nonce, target) = request;
+    if *target != Some(me) {
+        return None;
+    }
+    if seen.as_deref() == Some(nonce.as_str()) {
+        return None;
+    }
+    Some(nonce.clone())
+}
+
 fn focus_acknowledged(ack_path: &std::path::Path, nonce: &str) -> bool {
     read_focus_nonce(ack_path).as_deref() == Some(nonce)
 }
@@ -424,17 +488,16 @@ fn attend_focus_requests(
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(250))
                 .await;
-            let Some((nonce, target)) = read_focus_request(&request_path) else {
+            let Some(request) = read_focus_request(&request_path) else {
                 continue;
             };
-            if seen.as_deref() == Some(nonce.as_str()) {
+            // Only a complete request addressed to this window is consumed
+            // (and marked seen): a half-landed write is re-read until its
+            // target line arrives, another window's request is left alone.
+            let Some(nonce) = focus_request_to_handle(&seen, &request, std::process::id()) else {
                 continue;
-            }
+            };
             seen = Some(nonce.clone());
-            // Only the window this request addresses handles (and answers) it.
-            if target != Some(std::process::id()) {
-                continue;
-            }
             cx.update(|cx| {
                 cx.activate(true);
                 let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -640,6 +703,9 @@ fn run_launcher() {
     #[cfg(not(windows))]
     let setup_window: Option<horizon_launcher::setup_args::Mode> = None;
     let mut _launcher_lock: Option<std::fs::File> = None;
+    // This launch's pending-survivor claim, held locked for its life while it
+    // watches for the lock: the lock is the proof the claim is a live launcher.
+    let mut _pending_claim: Option<std::fs::File> = None;
     if setup_window.is_none() {
         if let Some(code) = cli::run() {
             std::process::exit(code);
@@ -667,7 +733,7 @@ fn run_launcher() {
                 match take_launcher_lock(&lock_path) {
                     LauncherLock::Held(file) => _launcher_lock = Some(file),
                     LauncherLock::AlreadyOpen(_) => {
-                        claim_pending_survivor(&lock_path);
+                        _pending_claim = claim_pending_survivor(&lock_path);
                         watch_for_launcher_lock(lock_path);
                     }
                     LauncherLock::Free => {}
@@ -894,24 +960,136 @@ mod tests {
 
     #[test]
     fn claiming_the_survivor_place_leaves_a_dead_claim_unreused() {
-        use super::{claim_pending_survivor, clear_pending_survivor, live_pending_survivor};
+        use super::{
+            claim_pending_survivor, clear_pending_survivor, live_pending_survivor,
+            pending_claim_is_live,
+        };
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("launcher.lock");
         let pending_dir = lock.with_extension("pending.d");
         std::fs::create_dir_all(&pending_dir).unwrap();
         std::fs::write(pending_dir.join("999999999"), "").unwrap();
-        claim_pending_survivor(&lock);
+        let claim = claim_pending_survivor(&lock).expect("this launch claims its place");
         let own = pending_dir.join(std::process::id().to_string());
         assert!(own.exists(), "this launch claims its own entry");
+        assert!(
+            pending_claim_is_live(&lock, std::process::id()),
+            "the claim's held lock is the proof this launch is a live survivor"
+        );
         assert_eq!(
             live_pending_survivor(&lock),
             None,
             "own claim and a dead claim are no other survivor"
         );
+        drop(claim);
+        assert!(
+            !pending_claim_is_live(&lock, std::process::id()),
+            "dropping the claim ends the proof, though the file remains"
+        );
         clear_pending_survivor(&lock, std::process::id());
         assert!(
             !own.exists(),
             "taking the lock clears only this launch's entry"
+        );
+    }
+
+    /// A leftover claim file proves nothing, even named for a live process: an
+    /// extra window that exited waiting leaves its file behind, and after a
+    /// reboot the pid can belong to an unrelated live process. With the main
+    /// lock free, an ordinary launch must not hand the lock to that claim,
+    /// wait on a process that will never answer, and exit: it opens normally
+    /// and clears the leftover.
+    #[test]
+    fn an_unowned_leftover_claim_for_a_live_process_is_not_a_survivor() {
+        use super::{
+            live_pending_survivor, pending_claim_is_live, read_pid_at,
+            take_launcher_lock_for_ordinary, LauncherGate,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("launcher.lock");
+        // An unrelated live child, holding some other lock of its own.
+        let other_lock = dir.path().join("other.lock");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "startup::tests::the_launcher_lock_tells_a_second_launch_who_holds_it",
+                "--nocapture",
+            ])
+            .env("HORIZON_LAUNCHER_LOCK_HOLDER", &other_lock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+        let other_pid_file = other_lock.with_extension("pid");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while read_pid_at(&other_pid_file) != Some(child_pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the unrelated child never started"
+            );
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the unrelated child exited before starting"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        // The leftover: an empty, unlocked claim file named for the child.
+        let pending_dir = lock.with_extension("pending.d");
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        let leftover = pending_dir.join(child_pid.to_string());
+        std::fs::write(&leftover, "").unwrap();
+        assert!(
+            !pending_claim_is_live(&lock, child_pid),
+            "no launcher holds this claim, live pid or not"
+        );
+        assert_eq!(
+            live_pending_survivor(&lock),
+            None,
+            "a leftover claim is no survivor"
+        );
+        match take_launcher_lock_for_ordinary(&lock) {
+            LauncherGate::Held(_) => {}
+            _ => panic!("an ordinary launch opens normally past a leftover claim"),
+        }
+        assert!(!leftover.exists(), "the leftover claim is cleared");
+        child.kill().unwrap();
+        let _ = child.wait();
+    }
+
+    /// The focus reader can land between the request's two writes: the nonce
+    /// first, the target pid a moment later. The half-landed request must not
+    /// be consumed (the completed one would be ignored as already seen); the
+    /// completed request addressed to this window is handled exactly once.
+    #[test]
+    fn a_partial_focus_request_is_not_consumed_until_it_is_complete() {
+        use super::focus_request_to_handle;
+        let me = 7777u32;
+        let mut seen: Option<String> = None;
+        let partial = ("4242:1000".to_string(), None);
+        assert_eq!(
+            focus_request_to_handle(&seen, &partial, me),
+            None,
+            "a nonce whose target has not landed yet is not consumed"
+        );
+        let complete = ("4242:1000".to_string(), Some(me));
+        assert_eq!(
+            focus_request_to_handle(&seen, &complete, me),
+            Some("4242:1000".to_string()),
+            "the completed request is handled once its target lands"
+        );
+        seen = Some("4242:1000".to_string());
+        assert_eq!(
+            focus_request_to_handle(&seen, &complete, me),
+            None,
+            "a handled request is not handled again"
+        );
+        let others = ("4242:1001".to_string(), Some(8888));
+        assert_eq!(
+            focus_request_to_handle(&seen, &others, me),
+            None,
+            "another window's request is left for that window"
         );
     }
 
@@ -942,9 +1120,11 @@ mod tests {
     /// mode above), a survivor (B) that opened anyway and is watching for the lock,
     /// then A closes. An ordinary launch (C, this process) in the gap before B wakes
     /// must reuse B instead of taking the free lock and opening a second window, and
-    /// B must end up the recorded holder. B pauses before its watcher starts, so
-    /// the gap is exercised deterministically instead of racing B waking first
-    /// (which would make AlreadyOpen(B) the correct result, not PendingSurvivor).
+    /// B must end up the recorded holder. B pauses before its watcher starts
+    /// until the parent signals (a file in the test directory) that it has
+    /// verified the gap, so the gap is exercised deterministically instead of
+    /// racing B waking first (which would make AlreadyOpen(B) the correct
+    /// result, not PendingSurvivor) — no fixed sleep doing double duty.
     #[test]
     #[ignore = "daily"]
     fn an_ordinary_launch_reuses_the_pending_survivor() {
@@ -953,12 +1133,19 @@ mod tests {
             watch_for_launcher_lock, LauncherGate,
         };
         if let Ok(path) = std::env::var("HORIZON_LAUNCHER_PENDING_SURVIVOR") {
-            // The survivor: claim its place, hold still for a controlled pause
-            // (so the parent's ordinary launch deterministically lands in the
-            // gap), then watch for the lock.
+            // The survivor: claim its place, hold still until the parent
+            // signals it verified the gap (so the parent's ordinary launch
+            // deterministically lands in it), then watch for the lock. The
+            // claim guard is held for the whole wait: its lock is the proof.
             let lock = std::path::PathBuf::from(path);
-            claim_pending_survivor(&lock);
-            std::thread::sleep(std::time::Duration::from_secs(10));
+            let _claim = claim_pending_survivor(&lock);
+            if let Ok(signal) = std::env::var("HORIZON_LAUNCHER_PENDING_SURVIVOR_GO") {
+                let signal = std::path::PathBuf::from(signal);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+                while !signal.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
             watch_for_launcher_lock(lock);
             std::thread::sleep(std::time::Duration::from_secs(120));
             return;
@@ -992,6 +1179,7 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        let go_signal = lock.with_extension("pending-go");
         let mut survivor = std::process::Command::new(&exe)
             .args([
                 "--include-ignored",
@@ -1000,6 +1188,7 @@ mod tests {
                 "--nocapture",
             ])
             .env("HORIZON_LAUNCHER_PENDING_SURVIVOR", &lock)
+            .env("HORIZON_LAUNCHER_PENDING_SURVIVOR_GO", &go_signal)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -1027,6 +1216,8 @@ mod tests {
             LauncherGate::PendingSurvivor(pid) => assert_eq!(pid, survivor_pid),
             _ => panic!("an ordinary launch reuses the pending survivor"),
         }
+        // The gap is verified: signal B to start watching for the lock.
+        std::fs::write(&go_signal, "").unwrap();
         // B wakes, takes the lock, and is recorded as its holder.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while read_pid_at(&pid_file) != Some(survivor_pid) {
