@@ -191,22 +191,49 @@ fn live_pending_survivor(lock_path: &std::path::Path) -> Option<u32> {
 /// when several opened anyway, the death of the first claimant does not hide
 /// the next survivor. The returned file is the claim itself, locked for this
 /// launch's life: dropping it (or this process ending) frees the claim, so a
-/// leftover file is never mistaken for a survivor. Fail-open like the lock
-/// itself: a claim that cannot be written or taken changes nothing.
+/// leftover file is never mistaken for a survivor.
+///
+/// The claim becomes discoverable only once it is locked: the claimant locks
+/// a private temporary file beside the lock, publishes it under its pid name
+/// with a hard link, then drops the temporary name. A pid-named claim is
+/// therefore always a held one — an ordinary launch probing it can never
+/// clean up, as stale, the unlocked file of a claimant still starting, and
+/// lock a now-unlinked file nobody can discover. Callers establish the claim
+/// before relying on the main lock being occupied. Fail-open like the lock
+/// itself: a claim that cannot be written, locked or published changes
+/// nothing (its temporary file is left for the next launch to ignore: its
+/// name is no pid, so it is never read as a claim).
 fn claim_pending_survivor(lock_path: &std::path::Path) -> Option<std::fs::File> {
     let dir = pending_dir(lock_path);
     std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+    let temporary = dir.join(format!(".claim-{}-{stamp}", std::process::id()));
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join(std::process::id().to_string()))
+        .create_new(true)
+        .open(&temporary)
         .ok()?;
-    match file.try_lock() {
-        Ok(()) => Some(file),
-        Err(_) => None,
+    if file.try_lock().is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return None;
     }
+    let claimed = dir.join(std::process::id().to_string());
+    if std::fs::hard_link(&temporary, &claimed).is_err() {
+        // A leftover under this pid (a dead earlier launch the pid was reused
+        // from) blocks publishing: no live claimant can hold this pid's name,
+        // so replace it and publish once more.
+        let _ = std::fs::remove_file(&claimed);
+        if std::fs::hard_link(&temporary, &claimed).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return None;
+        }
+    }
+    let _ = std::fs::remove_file(&temporary);
+    Some(file)
 }
 
 /// What an ordinary launch does at the lock, pending survivor included: take it,
@@ -722,21 +749,34 @@ fn run_launcher() {
         // spawned (a restart or an update, marked at the top above), which must
         // open even while its predecessor still holds the lock; those still take
         // the lock when it is free, or watch for it, so the surviving window
-        // stays the holder a later launch finds. While watching, it claims the
-        // survivor's place beside the lock, so an ordinary launch in the gap
-        // where the predecessor closed reuses it instead of taking the free
-        // lock and opening a second window beside it. A benchmark child measures its
+        // stays the holder a later launch finds. Before checking the lock it
+        // claims the survivor's place beside it (locked, then published), so
+        // an ordinary launch in the gap where the predecessor closed reuses
+        // it instead of taking the free lock and opening a second window
+        // beside it; if the lock was free all along, the claim is cleared
+        // again as the lock is taken. A benchmark child measures its
         // own window and never joins the gate.
         if !perf::Bench::wanted() {
             let lock_path = backend::data_dir().join("launcher.lock");
             if restarted || cli::new_window_requested() {
+                // Establish the (locked, published) claim before relying on
+                // the main lock being occupied: an ordinary launch in the
+                // handoff gap then always finds the held claim, never a
+                // half-started one it would clean up as stale.
+                _pending_claim = claim_pending_survivor(&lock_path);
                 match take_launcher_lock(&lock_path) {
-                    LauncherLock::Held(file) => _launcher_lock = Some(file),
+                    LauncherLock::Held(file) => {
+                        // The lock is ours (taking it cleared the claim).
+                        _launcher_lock = Some(file);
+                        _pending_claim = None;
+                    }
                     LauncherLock::AlreadyOpen(_) => {
-                        _pending_claim = claim_pending_survivor(&lock_path);
                         watch_for_launcher_lock(lock_path);
                     }
-                    LauncherLock::Free => {}
+                    LauncherLock::Free => {
+                        clear_pending_survivor(&lock_path, std::process::id());
+                        _pending_claim = None;
+                    }
                 }
             } else {
                 match take_launcher_lock_for_ordinary(&lock_path) {
@@ -1129,16 +1169,19 @@ mod tests {
     #[ignore = "daily"]
     fn an_ordinary_launch_reuses_the_pending_survivor() {
         use super::{
-            claim_pending_survivor, read_pid_at, take_launcher_lock_for_ordinary,
-            watch_for_launcher_lock, LauncherGate,
+            claim_pending_survivor, pending_claim_is_live, read_pid_at,
+            take_launcher_lock_for_ordinary, watch_for_launcher_lock, LauncherGate,
         };
         if let Ok(path) = std::env::var("HORIZON_LAUNCHER_PENDING_SURVIVOR") {
             // The survivor: claim its place, hold still until the parent
             // signals it verified the gap (so the parent's ordinary launch
             // deterministically lands in it), then watch for the lock. The
-            // claim guard is held for the whole wait: its lock is the proof.
+            // claim is required, not best-effort: without a held claim this
+            // child is no survivor the parent may rely on, so fail loudly
+            // (the parent sees this process exit) instead of idling on.
             let lock = std::path::PathBuf::from(path);
-            let _claim = claim_pending_survivor(&lock);
+            let _claim = claim_pending_survivor(&lock)
+                .expect("the survivor establishes its held claim before waiting");
             if let Ok(signal) = std::env::var("HORIZON_LAUNCHER_PENDING_SURVIVOR_GO") {
                 let signal = std::path::PathBuf::from(signal);
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -1194,18 +1237,18 @@ mod tests {
             .spawn()
             .unwrap();
         let survivor_pid = survivor.id();
-        let pending_entry = lock
-            .with_extension("pending.d")
-            .join(survivor_pid.to_string());
+        // Wait for the actual held claim, not its file: a pid-named claim is
+        // published only once locked, and the probe is that same proof the
+        // ordinary launch below relies on. Only then is A killed.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while !pending_entry.exists() {
+        while !pending_claim_is_live(&lock, survivor_pid) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "survivor never claimed its place"
+                "survivor never established its held claim"
             );
             assert!(
                 survivor.try_wait().unwrap().is_none(),
-                "survivor exited before claiming its place"
+                "survivor exited before establishing its held claim"
             );
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
