@@ -296,12 +296,14 @@ fn watch_for_launcher_lock(path: std::path::PathBuf) {
 }
 
 /// Platform attempt to bring the open launcher's window forward, for a second launch
-/// whose focus request the open window did not answer: Windows points at the holder's
-/// window, macOS activates the running app by pid. Linux has no portable way to raise
-/// another process's window: the open window answering the request itself is the
-/// mechanism there. No platform shows a notification, popup or dialog for a second
-/// launch. Whether it worked does not change the outcome: the second launch opens
-/// nothing either way.
+/// whose focus request the open window did not answer: only Windows points at the
+/// holder's window this way. On macOS and Linux there is no helper attempt: the open
+/// window answering the request itself is the mechanism (a slow first window still
+/// handles it when it opens), and a macOS `osascript` fallback would risk a
+/// UI-scripting permission prompt and a launch waiting on the script — so both
+/// quietly return false. No platform shows a notification, popup or dialog for a
+/// second launch. Whether it worked does not change the outcome: the second launch
+/// opens nothing either way.
 #[cfg(windows)]
 fn focus_open_window(holder: Option<u32>) -> bool {
     use windows_sys::Win32::Foundation::HWND;
@@ -384,34 +386,15 @@ fn focus_open_window(holder: Option<u32>) -> bool {
     false
 }
 
-#[cfg(target_os = "macos")]
-fn focus_open_window(holder: Option<u32>) -> bool {
-    // Activating the holder's app is the whole attempt: no dialog when it is
-    // refused. The open window answering the focus request itself is the primary
-    // path (bring_open_window_forward); this is only its fallback.
-    let Some(pid) = holder else {
-        return false;
-    };
-    std::process::Command::new("/usr/bin/osascript")
-        .args([
-            "-e",
-            &format!(
-                "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
-            ),
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn focus_open_window(_holder: Option<u32>) -> bool {
-    // No portable way to raise another process's window on Linux, and no desktop
-    // notification or warning dialog for a second launch either: the open window
-    // answers the focus request itself (bring_open_window_forward), and a launch
-    // nobody answered simply exits quietly.
+    // No helper attempt on macOS or Linux, and no desktop notification, popup or
+    // warning dialog for a second launch either: the open window answers the focus
+    // request itself (bring_open_window_forward), including one left while it was
+    // still starting, and a launch nobody answered simply exits quietly. (macOS
+    // once fell back to `osascript` System Events scripting here; that could raise
+    // the UI-scripting permission prompt and leave this launch waiting on the
+    // script's exit, so it is gone.)
     false
 }
 
@@ -582,10 +565,7 @@ fn bring_open_window_forward(holder: Option<u32>, lock_path: &std::path::Path) -
             }
         }
     }
-    if focus_open_window(holder.or(target)) {
-        return true;
-    }
-    false
+    focus_open_window(holder.or(target))
 }
 
 /// A launch this process spawned to replace itself (a restart, or the update
