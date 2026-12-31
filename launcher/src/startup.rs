@@ -45,20 +45,153 @@ fn take_launcher_lock(path: &std::path::Path) -> LauncherLock {
                 path.with_extension("pid"),
                 format!("{}\n", std::process::id()),
             );
+            // Ours was the claim of the survivor watching for this lock, if any.
+            clear_pending_survivor(path, std::process::id());
             LauncherLock::Held(file)
         }
         Err(std::fs::TryLockError::WouldBlock) => {
-            let pid = std::fs::read_to_string(path.with_extension("pid"))
-                .ok()
-                .and_then(|text| {
-                    text.trim()
-                        .lines()
-                        .next()
-                        .and_then(|line| line.trim().parse().ok())
-                });
+            let pid = read_pid_at(&path.with_extension("pid"));
             LauncherLock::AlreadyOpen(pid)
         }
         Err(_) => LauncherLock::Free,
+    }
+}
+
+/// The pid recorded in a side file beside the lock, line 1 (the lock's own bytes
+/// cannot be read by another process while held on Windows, so pids live beside it).
+fn read_pid_at(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .lines()
+        .next()
+        .and_then(|line| line.trim().parse().ok())
+}
+
+/// Whether process `pid` is running, for telling a live pending survivor from
+/// one that died waiting (its claim then settles nothing). One this user may not
+/// look at counts as running. The lock file itself is the authority while a
+/// holder lives; this is only for claims beside it, which no lock protects.
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is checked before use and closed once; `code` outlives the call.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        // An exited process stays openable while something holds a handle to it.
+        let running = GetExitCodeProcess(handle, &mut code) != 0 && code as i32 == STILL_ACTIVE;
+        CloseHandle(handle);
+        running
+    }
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 sends nothing, it only asks whether the process is there.
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn pid_alive(_pid: u32) -> bool {
+    false
+}
+
+/// Removes the pending-survivor claim beside the lock when it names `pid`: the
+/// claim of the launch that is taking over, and no-one else's.
+fn clear_pending_survivor(lock_path: &std::path::Path, pid: u32) {
+    let path = lock_path.with_extension("pending");
+    if read_pid_at(&path) == Some(pid) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Whether the pending claim beside the lock means this launch must reuse another
+/// launch that is on its way to the window instead of opening one. `alive` says
+/// whether a pid is a running process.
+fn pending_reuse(pending: Option<u32>, me: u32, alive: impl Fn(u32) -> bool) -> Option<u32> {
+    pending.filter(|pid| *pid != me && alive(*pid))
+}
+
+/// The live pending survivor waiting beside the lock, when there is one other
+/// than this launch. A claim by a launch that died waiting is not one: it will
+/// never open a window.
+fn live_pending_survivor(lock_path: &std::path::Path) -> Option<u32> {
+    pending_reuse(
+        read_pid_at(&lock_path.with_extension("pending")),
+        std::process::id(),
+        pid_alive,
+    )
+}
+
+/// Claims the survivor's place beside the lock, for a launch that opened anyway
+/// (`--new-window`, a restarting replacement) and is watching for the lock: until
+/// it takes the lock, an ordinary launch that finds the lock free must be able to
+/// tell a window is already on its way and reuse it, instead of taking the lock in
+/// the gap where the old holder closed and this launch has not woken yet. A live
+/// claim by another launch stands — that one is the survivor. Fail-open like the
+/// lock itself: a claim that cannot be written changes nothing.
+fn claim_pending_survivor(lock_path: &std::path::Path) {
+    if live_pending_survivor(lock_path).is_some() {
+        return;
+    }
+    let path = lock_path.with_extension("pending");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    if let Ok(mut file) = options.open(&path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{}", std::process::id());
+    }
+}
+
+/// What an ordinary launch does at the lock, pending survivor included: take it,
+/// reuse the open window (or the survivor on its way to one), or fail open.
+enum LauncherGate {
+    Held(std::fs::File),
+    AlreadyOpen(Option<u32>),
+    /// The lock was free a moment ago, but a launch that opened anyway is
+    /// watching for it and will be the surviving window: reuse that pid instead
+    /// of opening another window beside it.
+    PendingSurvivor(u32),
+    Free,
+}
+
+fn take_launcher_lock_for_ordinary(lock_path: &std::path::Path) -> LauncherGate {
+    match take_launcher_lock(lock_path) {
+        LauncherLock::Held(file) => match live_pending_survivor(lock_path) {
+            Some(pid) => {
+                // Taken in the gap the survivor is watching through: give it
+                // back and reuse the survivor, whose watcher takes the lock next.
+                drop(file);
+                LauncherGate::PendingSurvivor(pid)
+            }
+            None => {
+                // A claim by a launch that died waiting settles nothing: clear
+                // it so it is not mistaken for a survivor later.
+                let pending = lock_path.with_extension("pending");
+                if let Some(pid) = read_pid_at(&pending) {
+                    if pid != std::process::id() {
+                        let _ = std::fs::remove_file(&pending);
+                    }
+                }
+                LauncherGate::Held(file)
+            }
+        },
+        LauncherLock::AlreadyOpen(holder) => LauncherGate::AlreadyOpen(holder),
+        LauncherLock::Free => LauncherGate::Free,
     }
 }
 
@@ -80,11 +213,12 @@ fn watch_for_launcher_lock(path: std::path::PathBuf) {
     });
 }
 
-/// Brings the open launcher's window forward, for a second launch that found the lock
-/// held: Windows points at the holder's window, macOS activates the running app by pid
-/// (and says so in a dialog when that fails), other Unix platforms show a desktop
-/// notification where one exists. Whether it worked does not change the outcome: the
-/// second launch opens nothing either way.
+/// Platform attempt to bring the open launcher's window forward, for a second launch
+/// whose focus request the open window did not answer: Windows points at the holder's
+/// window, macOS activates the running app by pid (and says so in a dialog when that
+/// fails). Linux has no portable way to raise another process's window and shows
+/// nothing: the open window answering the request itself is the mechanism there.
+/// Whether it worked does not change the outcome: the second launch opens nothing.
 #[cfg(windows)]
 fn focus_open_window(holder: Option<u32>) -> bool {
     use windows_sys::Win32::Foundation::HWND;
@@ -156,11 +290,15 @@ fn focus_open_window(holder: Option<u32>) -> bool {
             && AttachThreadInput(ours, foreground_thread, 1) != 0
         {
             BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
+            let raised = SetForegroundWindow(hwnd) != 0;
             AttachThreadInput(ours, foreground_thread, 0);
+            // Say so only when the window actually came forward: reporting
+            // success for a refused raise leaves a shortcut click looking
+            // like it did nothing.
+            return raised;
         }
     }
-    true
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -201,51 +339,138 @@ fn focus_open_window(holder: Option<u32>) -> bool {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn focus_open_window(_holder: Option<u32>) -> bool {
-    // No portable way to raise another process's window on Linux, so show the
-    // response with whichever desktop tool exists; with none of them the launch
-    // still exits on the lock holder's existence alone.
-    let title = tr("Horizon Launcher");
-    let text = tr("Horizon Launcher is already open.");
-    let mut shown = std::process::Command::new("notify-send")
-        .arg(&title)
-        .arg(&text)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !shown {
-        shown = std::process::Command::new("zenity")
-            .args([
-                "--warning",
-                &format!("--title={title}"),
-                &format!("--text={text}"),
-                &format!("--ok-label={}", tr("OK")),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-    }
-    if !shown {
-        shown = std::process::Command::new("kdialog")
-            .arg("--title")
-            .arg(&title)
-            .arg("--sorry")
-            .arg(&text)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-    }
-    shown
+    // No portable way to raise another process's window on Linux, and no desktop
+    // notification or warning dialog for a second launch either: the open window
+    // answers the focus request itself (bring_open_window_forward), and a launch
+    // nobody answered simply exits quietly.
+    false
 }
 
 #[cfg(not(any(windows, unix)))]
 fn focus_open_window(_holder: Option<u32>) -> bool {
     false
+}
+
+/// One focus request's nonce: this launch's pid and when it asked. The open
+/// window answers the nonce it saw, so an ack left by an earlier launch (or an
+/// earlier holder) never counts as this one's answer.
+fn focus_request_nonce() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+    format!("{}:{millis}", std::process::id())
+}
+
+/// Line 1 of a focus request or ack file: the nonce it carries, when it parses
+/// to a non-empty line at all (a write still landing reads as no request yet).
+fn read_focus_nonce(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let nonce = text.trim().lines().next()?.trim().to_string();
+    (!nonce.is_empty()).then_some(nonce)
+}
+
+fn focus_acknowledged(ack_path: &std::path::Path, nonce: &str) -> bool {
+    read_focus_nonce(ack_path).as_deref() == Some(nonce)
+}
+
+/// Waits for the open window to answer a focus request with `nonce`. Seconds,
+/// not moments: a window still starting answers only when it opens and its
+/// watcher first runs.
+fn wait_for_focus_ack(ack_path: &std::path::Path, nonce: &str, wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if focus_acknowledged(ack_path, nonce) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Watches the focus request file beside the lock and brings this launcher's own
+/// window forward when a later launch leaves one, answering beside it so that
+/// launch knows a window was found. Raising our own window from inside the app
+/// is the reliable half of focus — the path `while_playing` uses when the game
+/// closes — where another process asking the window manager to foreground it
+/// can be refused without a word. A request left while this window was still
+/// starting is honoured on the first pass.
+fn attend_focus_requests(
+    cx: &mut App,
+    window: gpui::AnyWindowHandle,
+    request_path: std::path::PathBuf,
+    ack_path: std::path::PathBuf,
+) {
+    cx.spawn(async move |cx| {
+        let mut seen: Option<String> = None;
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let Some(nonce) = read_focus_nonce(&request_path) else {
+                continue;
+            };
+            if seen.as_deref() == Some(nonce.as_str()) {
+                continue;
+            }
+            seen = Some(nonce.clone());
+            cx.update(|cx| {
+                cx.activate(true);
+                let _ = window.update(cx, |_, window, _| window.activate_window());
+            });
+            let _ = std::fs::write(&ack_path, format!("{nonce}\n"));
+        }
+    })
+    .detach();
+}
+
+/// Brings the open launcher forward for a second launch and says whether it
+/// confidently did: the open window answers a focus request itself first;
+/// failing that, the platform helper gets its attempt. On Windows a launch
+/// still unconfirmed after both says so in a dialog, rather than a shortcut
+/// click that appears to do nothing.
+fn bring_open_window_forward(holder: Option<u32>, lock_path: &std::path::Path) -> bool {
+    let request_path = lock_path.with_extension("focus");
+    let ack_path = lock_path.with_extension("focus-ack");
+    if let Ok(mut file) = std::fs::File::create(&request_path) {
+        use std::io::Write;
+        let nonce = focus_request_nonce();
+        if writeln!(file, "{nonce}").is_ok()
+            && wait_for_focus_ack(&ack_path, &nonce, std::time::Duration::from_secs(5))
+        {
+            return true;
+        }
+    }
+    if focus_open_window(holder) {
+        return true;
+    }
+    #[cfg(windows)]
+    already_open_dialog();
+    false
+}
+
+/// Windows' word for a launch nobody could confirm: the launcher is open, it
+/// just would not come forward.
+#[cfg(windows)]
+fn already_open_dialog() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+    let wide = |text: &str| {
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let text = wide(tr("Horizon Launcher is already open."));
+    let title = wide(tr("Horizon Launcher"));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
 }
 
 /// A launch this process spawned to replace itself (a restart, or the update
@@ -406,22 +631,37 @@ fn run_launcher() {
         // spawned (a restart or an update, marked at the top above), which must
         // open even while its predecessor still holds the lock; those still take
         // the lock when it is free, or watch for it, so the surviving window
-        // stays the holder a later launch finds. A benchmark child measures its
+        // stays the holder a later launch finds. While watching, it claims the
+        // survivor's place beside the lock, so an ordinary launch in the gap
+        // where the predecessor closed reuses it instead of taking the free
+        // lock and opening a second window beside it. A benchmark child measures its
         // own window and never joins the gate.
         if !perf::Bench::wanted() {
             let lock_path = backend::data_dir().join("launcher.lock");
-            match take_launcher_lock(&lock_path) {
-                LauncherLock::Held(file) => _launcher_lock = Some(file),
-                LauncherLock::AlreadyOpen(holder) => {
-                    if restarted || cli::new_window_requested() {
+            if restarted || cli::new_window_requested() {
+                match take_launcher_lock(&lock_path) {
+                    LauncherLock::Held(file) => _launcher_lock = Some(file),
+                    LauncherLock::AlreadyOpen(_) => {
+                        claim_pending_survivor(&lock_path);
                         watch_for_launcher_lock(lock_path);
-                    } else {
-                        focus_open_window(holder);
+                    }
+                    LauncherLock::Free => {}
+                }
+            } else {
+                match take_launcher_lock_for_ordinary(&lock_path) {
+                    LauncherGate::Held(file) => _launcher_lock = Some(file),
+                    LauncherGate::AlreadyOpen(holder) => {
+                        bring_open_window_forward(holder, &lock_path);
                         eprintln!("{}", tr("Horizon Launcher is already open."));
                         std::process::exit(0);
                     }
+                    LauncherGate::PendingSurvivor(holder) => {
+                        bring_open_window_forward(Some(holder), &lock_path);
+                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                        std::process::exit(0);
+                    }
+                    LauncherGate::Free => {}
                 }
-                LauncherLock::Free => {}
             }
         }
     }
@@ -431,6 +671,8 @@ fn run_launcher() {
     crate::gamescope::set_scale();
     // The GPU's texture limit, which caps the pictures made from disk (`picture_cache`).
     horizon_launcher::pictures::probe_gpu_limit();
+    let focus_request_path = backend::data_dir().join("launcher.focus");
+    let focus_ack_path = backend::data_dir().join("launcher.focus-ack");
     gpui_platform::application()
         .with_assets(blocks::Assets)
         // `move`: the closure owns `setup_window`; `run` wants it to outlive this frame.
@@ -478,7 +720,16 @@ fn run_launcher() {
                     },
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| crate::window_root::Shell::new(window, cx)),
+                |window, cx| {
+                    let shell = cx.new(|cx| crate::window_root::Shell::new(window, cx));
+                    attend_focus_requests(
+                        cx,
+                        window.window_handle(),
+                        focus_request_path.clone(),
+                        focus_ack_path.clone(),
+                    );
+                    shell
+                },
             )
             .expect("window");
             cx.on_window_closed(|cx, _| shut_down(cx)).detach();
@@ -601,5 +852,143 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_live_pending_survivor_is_reused_and_a_dead_one_is_not() {
+        use super::pending_reuse;
+        let alive = |pid: u32| pid == 4242;
+        assert_eq!(pending_reuse(Some(4242), 7, alive), Some(4242));
+        assert_eq!(pending_reuse(Some(7), 7, alive), None);
+        assert_eq!(pending_reuse(Some(9999), 7, alive), None);
+        assert_eq!(pending_reuse(None, 7, alive), None);
+    }
+
+    #[test]
+    fn claiming_the_survivor_place_replaces_a_dead_claim() {
+        use super::{claim_pending_survivor, read_pid_at};
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("launcher.lock");
+        let pending = lock.with_extension("pending");
+        std::fs::write(&pending, "999999999\n").unwrap();
+        claim_pending_survivor(&lock);
+        assert_eq!(read_pid_at(&pending), Some(std::process::id()));
+    }
+
+    #[test]
+    fn a_focus_request_is_answered_only_by_its_own_nonce() {
+        use super::{focus_acknowledged, read_focus_nonce};
+        let dir = tempfile::tempdir().unwrap();
+        let request = dir.path().join("launcher.focus");
+        let ack = dir.path().join("launcher.focus-ack");
+        std::fs::write(&request, "4242:1000\n").unwrap();
+        assert_eq!(read_focus_nonce(&request).as_deref(), Some("4242:1000"));
+        assert!(!focus_acknowledged(&ack, "4242:1000"));
+        std::fs::write(&ack, "4242:1000\n").unwrap();
+        assert!(focus_acknowledged(&ack, "4242:1000"));
+        assert!(!focus_acknowledged(&ack, "4242:1001"));
+    }
+
+    /// The handoff race, as real processes: a holder (A, spawned through the holder
+    /// mode above), a survivor (B) that opened anyway and is watching for the lock,
+    /// then A closes. An ordinary launch (C, this process) in the gap before B wakes
+    /// must reuse B instead of taking the free lock and opening a second window, and
+    /// B must end up the recorded holder.
+    #[test]
+    #[ignore = "daily"]
+    fn an_ordinary_launch_reuses_the_pending_survivor() {
+        use super::{
+            claim_pending_survivor, read_pid_at, take_launcher_lock_for_ordinary,
+            watch_for_launcher_lock, LauncherGate,
+        };
+        if let Ok(path) = std::env::var("HORIZON_LAUNCHER_PENDING_SURVIVOR") {
+            // The survivor: claim its place, watch for the lock, hold still.
+            let lock = std::path::PathBuf::from(path);
+            claim_pending_survivor(&lock);
+            watch_for_launcher_lock(lock);
+            std::thread::sleep(std::time::Duration::from_secs(120));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("launcher.lock");
+        let exe = std::env::current_exe().unwrap();
+        let mut holder = std::process::Command::new(&exe)
+            .args([
+                "--include-ignored",
+                "--exact",
+                "startup::tests::the_launcher_lock_tells_a_second_launch_who_holds_it",
+                "--nocapture",
+            ])
+            .env("HORIZON_LAUNCHER_LOCK_HOLDER", &lock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let holder_pid = holder.id();
+        let pid_file = lock.with_extension("pid");
+        let pending_file = lock.with_extension("pending");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while read_pid_at(&pid_file) != Some(holder_pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "holder never took the lock"
+            );
+            assert!(
+                holder.try_wait().unwrap().is_none(),
+                "holder exited before taking the lock"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let mut survivor = std::process::Command::new(&exe)
+            .args([
+                "--include-ignored",
+                "--exact",
+                "startup::tests::an_ordinary_launch_reuses_the_pending_survivor",
+                "--nocapture",
+            ])
+            .env("HORIZON_LAUNCHER_PENDING_SURVIVOR", &lock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let survivor_pid = survivor.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while read_pid_at(&pending_file) != Some(survivor_pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "survivor never claimed its place"
+            );
+            assert!(
+                survivor.try_wait().unwrap().is_none(),
+                "survivor exited before claiming its place"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        // A closes; C (this process) launches into the gap before B's watcher wakes.
+        holder.kill().unwrap();
+        let _ = holder.wait();
+        match take_launcher_lock_for_ordinary(&lock) {
+            LauncherGate::PendingSurvivor(pid) => assert_eq!(pid, survivor_pid),
+            _ => panic!("an ordinary launch reuses the pending survivor"),
+        }
+        // B wakes, takes the lock, and is recorded as its holder.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while read_pid_at(&pid_file) != Some(survivor_pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "survivor never took the lock"
+            );
+            assert!(
+                survivor.try_wait().unwrap().is_none(),
+                "survivor exited before taking the lock"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        match take_launcher_lock_for_ordinary(&lock) {
+            LauncherGate::AlreadyOpen(Some(pid)) => assert_eq!(pid, survivor_pid),
+            _ => panic!("the survivor is the holder a later launch finds"),
+        }
+        survivor.kill().unwrap();
+        let _ = survivor.wait();
     }
 }
