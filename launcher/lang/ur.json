@@ -1420,5 +1420,6 @@
   "Works with my build": "میری بلڈ کے ساتھ کام کرتا ہے",
   "Couldn't load dependencies.": "انحصارات لوڈ نہیں ہو سکے۔",
   "Horizon Launcher is already open.": "Horizon Launcher is already open.",
-  "OK": "OK"
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

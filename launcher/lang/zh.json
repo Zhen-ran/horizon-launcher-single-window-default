@@ -2375,5 +2375,6 @@
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "正在发送报告，因此未删除任何内容。请稍后重试。",
   "Nothing was deleted, as the uploads could not be paused: {error}": "无法暂停上传，因此未删除任何内容：{error}",
   "Horizon Launcher is already open.": "Horizon 启动器已打开。",
-  "OK": "确定"
+  "OK": "确定",
+  "Open another window even when the launcher is already open": "即使启动器已经打开，也再打开一个窗口"
 }

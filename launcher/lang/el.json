@@ -1420,5 +1420,6 @@
   "Works with my build": "Λειτουργεί με την έκδοσή μου",
   "Couldn't load dependencies.": "Δεν ήταν δυνατή η φόρτωση των εξαρτήσεων.",
   "Horizon Launcher is already open.": "Horizon Launcher is already open.",
-  "OK": "OK"
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

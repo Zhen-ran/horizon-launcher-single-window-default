@@ -62,6 +62,24 @@ fn take_launcher_lock(path: &std::path::Path) -> LauncherLock {
     }
 }
 
+/// Parks a thread that takes the lock when its current holder exits, for a launch
+/// that opened anyway (`--new-window`, or a restart replacement whose predecessor
+/// still holds the lock): the surviving window becomes the holder a later ordinary
+/// launch finds and brings forward, instead of opening another. The thread owns
+/// the lock file for the process's life.
+fn watch_for_launcher_lock(path: std::path::PathBuf) {
+    std::thread::spawn(move || loop {
+        match take_launcher_lock(&path) {
+            LauncherLock::Held(_file) => loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            },
+            LauncherLock::AlreadyOpen(_) | LauncherLock::Free => {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+    });
+}
+
 /// Brings the open launcher's window forward, for a second launch that found the lock
 /// held: Windows points at the holder's window, macOS activates the running app by pid
 /// (and says so in a dialog when that fails), other Unix platforms show a desktop
@@ -362,6 +380,7 @@ fn run_launcher() {
     // that build their own agents (`horizon-port-pack`) are told before anything starts.
     let settings = horizon_launcher::backend::Settings::load();
     horizon_launcher::proxy::announce(settings.proxy.clone(), settings.custom_cert_path.clone());
+    horizon_launcher::i18n::set(settings.language());
 
     // The setup wizard and `horizon-launcher.exe uninstall` (what Control Panel runs) are windows,
     // not CLI commands: asked of the CLI parser first, `uninstall` was refused as an unknown
@@ -385,14 +404,22 @@ fn run_launcher() {
         // window forward and opens nothing. The explicit ways to open another
         // window anyway are --new-window and a replacement launch this process
         // spawned (a restart or an update, marked at the top above), which must
-        // open even while its predecessor still holds the lock.
-        if !restarted && !cli::new_window_requested() {
-            match take_launcher_lock(&backend::data_dir().join("launcher.lock")) {
+        // open even while its predecessor still holds the lock; those still take
+        // the lock when it is free, or watch for it, so the surviving window
+        // stays the holder a later launch finds. A benchmark child measures its
+        // own window and never joins the gate.
+        if !perf::Bench::wanted() {
+            let lock_path = backend::data_dir().join("launcher.lock");
+            match take_launcher_lock(&lock_path) {
                 LauncherLock::Held(file) => _launcher_lock = Some(file),
                 LauncherLock::AlreadyOpen(holder) => {
-                    focus_open_window(holder);
-                    eprintln!("{}", tr("Horizon Launcher is already open."));
-                    std::process::exit(0);
+                    if restarted || cli::new_window_requested() {
+                        watch_for_launcher_lock(lock_path);
+                    } else {
+                        focus_open_window(holder);
+                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                        std::process::exit(0);
+                    }
                 }
                 LauncherLock::Free => {}
             }

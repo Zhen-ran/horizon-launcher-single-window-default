@@ -1420,5 +1420,6 @@
   "Works with my build": "Holo me koʻu mana",
   "Couldn't load dependencies.": "ʻAʻole i hiki ke hoʻouka i nā mea e hilinaʻi ʻia ai.",
   "Horizon Launcher is already open.": "Horizon Launcher is already open.",
-  "OK": "OK"
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

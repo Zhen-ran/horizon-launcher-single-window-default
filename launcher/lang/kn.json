@@ -1420,5 +1420,6 @@
   "Works with my build": "ನನ್ನ ಬಿಲ್ಡ್‌ನಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತದೆ",
   "Couldn't load dependencies.": "ಅವಲಂಬನೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
   "Horizon Launcher is already open.": "Horizon Launcher is already open.",
-  "OK": "OK"
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }
