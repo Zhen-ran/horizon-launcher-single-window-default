@@ -110,50 +110,62 @@ fn pid_alive(_pid: u32) -> bool {
     false
 }
 
-/// Removes the pending-survivor claim beside the lock when it names `pid`: the
-/// claim of the launch that is taking over, and no-one else's.
-fn clear_pending_survivor(lock_path: &std::path::Path, pid: u32) {
-    let path = lock_path.with_extension("pending");
-    if read_pid_at(&path) == Some(pid) {
-        let _ = std::fs::remove_file(path);
-    }
+/// The pending-survivor claims beside the lock: one empty file per claimant,
+/// named by its pid in `launcher.pending.d`. Per-pid files, so several launches
+/// that opened anyway can each stay discoverable without overwriting one
+/// another's claim, and a claimant removes only its own entry when it takes
+/// the lock.
+fn pending_dir(lock_path: &std::path::Path) -> std::path::PathBuf {
+    lock_path.with_extension("pending.d")
 }
 
-/// Whether the pending claim beside the lock means this launch must reuse another
-/// launch that is on its way to the window instead of opening one. `alive` says
-/// whether a pid is a running process.
-fn pending_reuse(pending: Option<u32>, me: u32, alive: impl Fn(u32) -> bool) -> Option<u32> {
-    pending.filter(|pid| *pid != me && alive(*pid))
+fn clear_pending_survivor(lock_path: &std::path::Path, pid: u32) {
+    let _ = std::fs::remove_file(pending_dir(lock_path).join(pid.to_string()));
+}
+
+/// The pending survivor an ordinary launch must reuse, when there is one other
+/// than this launch: the smallest live claimant pid (a stable choice when
+/// several windows opened anyway are watching). `alive` says whether a pid is
+/// a running process.
+fn pending_reuse(pending: &[u32], me: u32, alive: impl Fn(u32) -> bool) -> Option<u32> {
+    pending
+        .iter()
+        .copied()
+        .filter(|pid| *pid != me && alive(*pid))
+        .min()
+}
+
+/// Every pid with a claim file beside the lock.
+fn pending_claims(lock_path: &std::path::Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(pending_dir(lock_path)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_string_lossy().parse().ok())
+        .collect()
 }
 
 /// The live pending survivor waiting beside the lock, when there is one other
 /// than this launch. A claim by a launch that died waiting is not one: it will
 /// never open a window.
 fn live_pending_survivor(lock_path: &std::path::Path) -> Option<u32> {
-    pending_reuse(
-        read_pid_at(&lock_path.with_extension("pending")),
-        std::process::id(),
-        pid_alive,
-    )
+    pending_reuse(&pending_claims(lock_path), std::process::id(), pid_alive)
 }
 
-/// Claims the survivor's place beside the lock, for a launch that opened anyway
-/// (`--new-window`, a restarting replacement) and is watching for the lock: until
-/// it takes the lock, an ordinary launch that finds the lock free must be able to
-/// tell a window is already on its way and reuse it, instead of taking the lock in
-/// the gap where the old holder closed and this launch has not woken yet. A live
-/// claim by another launch stands — that one is the survivor. Fail-open like the
-/// lock itself: a claim that cannot be written changes nothing.
+/// Claims this launch's survivor place beside the lock, for a launch that
+/// opened anyway (`--new-window`, a restarting replacement) and is watching
+/// for the lock: until it takes the lock, an ordinary launch that finds the
+/// lock free must be able to tell a window is already on its way and reuse it,
+/// instead of taking the lock in the gap where the old holder closed and this
+/// launch has not woken yet. Every watching launch claims its own entry, so
+/// when several opened anyway, the death of the first claimant does not hide
+/// the next survivor. Fail-open like the lock itself: a claim that cannot be
+/// written changes nothing.
 fn claim_pending_survivor(lock_path: &std::path::Path) {
-    if live_pending_survivor(lock_path).is_some() {
-        return;
-    }
-    let path = lock_path.with_extension("pending");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    if let Ok(mut file) = options.open(&path) {
-        use std::io::Write;
-        let _ = writeln!(file, "{}", std::process::id());
+    let dir = pending_dir(lock_path);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::File::create_new(dir.join(std::process::id().to_string()));
     }
 }
 
@@ -179,12 +191,12 @@ fn take_launcher_lock_for_ordinary(lock_path: &std::path::Path) -> LauncherGate 
                 LauncherGate::PendingSurvivor(pid)
             }
             None => {
-                // A claim by a launch that died waiting settles nothing: clear
-                // it so it is not mistaken for a survivor later.
-                let pending = lock_path.with_extension("pending");
-                if let Some(pid) = read_pid_at(&pending) {
-                    if pid != std::process::id() {
-                        let _ = std::fs::remove_file(&pending);
+                // Claims by launches that died waiting settle nothing: clear
+                // them so they are not mistaken for survivors later.
+                let dir = pending_dir(lock_path);
+                for pid in pending_claims(lock_path) {
+                    if pid != std::process::id() && !pid_alive(pid) {
+                        let _ = std::fs::remove_file(dir.join(pid.to_string()));
                     }
                 }
                 LauncherGate::Held(file)
@@ -351,10 +363,24 @@ fn focus_request_nonce() -> String {
 
 /// Line 1 of a focus request or ack file: the nonce it carries, when it parses
 /// to a non-empty line at all (a write still landing reads as no request yet).
-fn read_focus_nonce(path: &std::path::Path) -> Option<String> {
+/// A focus request file's lines: the nonce, then the pid it is addressed to.
+/// A request names exactly one window: with several launcher windows open
+/// (`--new-window`), one click must not raise them all, and a window opened
+/// later must not replay a request meant for another. A second line that does
+/// not parse addresses nobody yet.
+fn read_focus_request(path: &std::path::Path) -> Option<(String, Option<u32>)> {
     let text = std::fs::read_to_string(path).ok()?;
-    let nonce = text.trim().lines().next()?.trim().to_string();
-    (!nonce.is_empty()).then_some(nonce)
+    let mut lines = text.lines();
+    let nonce = lines.next()?.trim().to_string();
+    if nonce.is_empty() {
+        return None;
+    }
+    let target = lines.next().and_then(|line| line.trim().parse().ok());
+    Some((nonce, target))
+}
+
+fn read_focus_nonce(path: &std::path::Path) -> Option<String> {
+    read_focus_request(path).map(|(nonce, _)| nonce)
 }
 
 fn focus_acknowledged(ack_path: &std::path::Path, nonce: &str) -> bool {
@@ -378,12 +404,14 @@ fn wait_for_focus_ack(ack_path: &std::path::Path, nonce: &str, wait: std::time::
 }
 
 /// Watches the focus request file beside the lock and brings this launcher's own
-/// window forward when a later launch leaves one, answering beside it so that
-/// launch knows a window was found. Raising our own window from inside the app
-/// is the reliable half of focus — the path `while_playing` uses when the game
-/// closes — where another process asking the window manager to foreground it
-/// can be refused without a word. A request left while this window was still
-/// starting is honoured on the first pass.
+/// window forward when a later launch leaves one addressed to this process,
+/// answering beside it so that launch knows a window was found. Requests
+/// addressed to another window are left for that window alone, so one second
+/// launch never raises several windows at once. Raising our own window from
+/// inside the app is the reliable half of focus — the path `while_playing`
+/// uses when the game closes — where another process asking the window
+/// manager to foreground it can be refused without a word. A request left
+/// while this window was still starting is honoured on the first pass.
 fn attend_focus_requests(
     cx: &mut App,
     window: gpui::AnyWindowHandle,
@@ -396,13 +424,17 @@ fn attend_focus_requests(
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(250))
                 .await;
-            let Some(nonce) = read_focus_nonce(&request_path) else {
+            let Some((nonce, target)) = read_focus_request(&request_path) else {
                 continue;
             };
             if seen.as_deref() == Some(nonce.as_str()) {
                 continue;
             }
             seen = Some(nonce.clone());
+            // Only the window this request addresses handles (and answers) it.
+            if target != Some(std::process::id()) {
+                continue;
+            }
             cx.update(|cx| {
                 cx.activate(true);
                 let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -413,24 +445,54 @@ fn attend_focus_requests(
     .detach();
 }
 
-/// Brings the open launcher forward for a second launch and says whether it
-/// confidently did: the open window answers a focus request itself first;
-/// failing that, the platform helper gets its attempt. Nothing is shown when
-/// neither lands: no notification, popup or dialog on any platform, the launch
-/// simply exits quietly.
-fn bring_open_window_forward(holder: Option<u32>, lock_path: &std::path::Path) -> bool {
-    let request_path = lock_path.with_extension("focus");
-    let ack_path = lock_path.with_extension("focus-ack");
-    if let Ok(mut file) = std::fs::File::create(&request_path) {
-        use std::io::Write;
-        let nonce = focus_request_nonce();
-        if writeln!(file, "{nonce}").is_ok()
-            && wait_for_focus_ack(&ack_path, &nonce, std::time::Duration::from_secs(5))
-        {
-            return true;
+/// The one live window a focus request should address: `holder` when it is
+/// running, else the pid the lock's pid file records once it lands (a holder
+/// still starting writes it the moment it takes the lock), else a live pending
+/// survivor. `None` when no live window can be named.
+fn focus_target(holder: Option<u32>, lock_path: &std::path::Path) -> Option<u32> {
+    if let Some(pid) = holder {
+        if pid_alive(pid) {
+            return Some(pid);
         }
     }
-    if focus_open_window(holder) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(pid) = read_pid_at(&lock_path.with_extension("pid")) {
+            if pid_alive(pid) {
+                return Some(pid);
+            }
+        }
+        if let Some(pid) = live_pending_survivor(lock_path) {
+            return Some(pid);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Brings the open launcher forward for a second launch and says whether it
+/// confidently did: one live window, addressed by pid, answers a focus
+/// request itself first; failing that, the platform helper gets its attempt
+/// at that same window. Nothing is shown when neither lands: no notification,
+/// popup or dialog on any platform, the launch simply exits quietly.
+fn bring_open_window_forward(holder: Option<u32>, lock_path: &std::path::Path) -> bool {
+    let target = focus_target(holder, lock_path);
+    if let Some(target_pid) = target {
+        let request_path = lock_path.with_extension("focus");
+        let ack_path = lock_path.with_extension("focus-ack");
+        if let Ok(mut file) = std::fs::File::create(&request_path) {
+            use std::io::Write;
+            let nonce = focus_request_nonce();
+            if writeln!(file, "{nonce}\n{target_pid}").is_ok()
+                && wait_for_focus_ack(&ack_path, &nonce, std::time::Duration::from_secs(5))
+            {
+                return true;
+            }
+        }
+    }
+    if focus_open_window(holder.or(target)) {
         return true;
     }
     false
@@ -820,32 +882,56 @@ mod tests {
     #[test]
     fn a_live_pending_survivor_is_reused_and_a_dead_one_is_not() {
         use super::pending_reuse;
-        let alive = |pid: u32| pid == 4242;
-        assert_eq!(pending_reuse(Some(4242), 7, alive), Some(4242));
-        assert_eq!(pending_reuse(Some(7), 7, alive), None);
-        assert_eq!(pending_reuse(Some(9999), 7, alive), None);
-        assert_eq!(pending_reuse(None, 7, alive), None);
+        let alive = |pid: u32| pid == 4242 || pid == 5555;
+        assert_eq!(pending_reuse(&[4242], 7, alive), Some(4242));
+        // A dead first claimant does not hide a live second one, and the
+        // smallest live claimant is the one reused.
+        assert_eq!(pending_reuse(&[9999, 5555, 4242], 7, alive), Some(4242));
+        assert_eq!(pending_reuse(&[7], 7, alive), None);
+        assert_eq!(pending_reuse(&[9999], 7, alive), None);
+        assert_eq!(pending_reuse(&[], 7, alive), None);
     }
 
     #[test]
-    fn claiming_the_survivor_place_replaces_a_dead_claim() {
-        use super::{claim_pending_survivor, read_pid_at};
+    fn claiming_the_survivor_place_leaves_a_dead_claim_unreused() {
+        use super::{claim_pending_survivor, clear_pending_survivor, live_pending_survivor};
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("launcher.lock");
-        let pending = lock.with_extension("pending");
-        std::fs::write(&pending, "999999999\n").unwrap();
+        let pending_dir = lock.with_extension("pending.d");
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(pending_dir.join("999999999"), "").unwrap();
         claim_pending_survivor(&lock);
-        assert_eq!(read_pid_at(&pending), Some(std::process::id()));
+        let own = pending_dir.join(std::process::id().to_string());
+        assert!(own.exists(), "this launch claims its own entry");
+        assert_eq!(
+            live_pending_survivor(&lock),
+            None,
+            "own claim and a dead claim are no other survivor"
+        );
+        clear_pending_survivor(&lock, std::process::id());
+        assert!(
+            !own.exists(),
+            "taking the lock clears only this launch's entry"
+        );
     }
 
     #[test]
     fn a_focus_request_is_answered_only_by_its_own_nonce() {
-        use super::{focus_acknowledged, read_focus_nonce};
+        use super::{focus_acknowledged, read_focus_nonce, read_focus_request};
         let dir = tempfile::tempdir().unwrap();
         let request = dir.path().join("launcher.focus");
         let ack = dir.path().join("launcher.focus-ack");
-        std::fs::write(&request, "4242:1000\n").unwrap();
+        std::fs::write(&request, "4242:1000\n7777\n").unwrap();
         assert_eq!(read_focus_nonce(&request).as_deref(), Some("4242:1000"));
+        assert_eq!(
+            read_focus_request(&request),
+            Some(("4242:1000".to_string(), Some(7777)))
+        );
+        std::fs::write(&request, "4242:1000\nsoon\n").unwrap();
+        assert_eq!(
+            read_focus_request(&request),
+            Some(("4242:1000".to_string(), None))
+        );
         assert!(!focus_acknowledged(&ack, "4242:1000"));
         std::fs::write(&ack, "4242:1000\n").unwrap();
         assert!(focus_acknowledged(&ack, "4242:1000"));
@@ -856,7 +942,9 @@ mod tests {
     /// mode above), a survivor (B) that opened anyway and is watching for the lock,
     /// then A closes. An ordinary launch (C, this process) in the gap before B wakes
     /// must reuse B instead of taking the free lock and opening a second window, and
-    /// B must end up the recorded holder.
+    /// B must end up the recorded holder. B pauses before its watcher starts, so
+    /// the gap is exercised deterministically instead of racing B waking first
+    /// (which would make AlreadyOpen(B) the correct result, not PendingSurvivor).
     #[test]
     #[ignore = "daily"]
     fn an_ordinary_launch_reuses_the_pending_survivor() {
@@ -865,9 +953,12 @@ mod tests {
             watch_for_launcher_lock, LauncherGate,
         };
         if let Ok(path) = std::env::var("HORIZON_LAUNCHER_PENDING_SURVIVOR") {
-            // The survivor: claim its place, watch for the lock, hold still.
+            // The survivor: claim its place, hold still for a controlled pause
+            // (so the parent's ordinary launch deterministically lands in the
+            // gap), then watch for the lock.
             let lock = std::path::PathBuf::from(path);
             claim_pending_survivor(&lock);
+            std::thread::sleep(std::time::Duration::from_secs(10));
             watch_for_launcher_lock(lock);
             std::thread::sleep(std::time::Duration::from_secs(120));
             return;
@@ -889,7 +980,6 @@ mod tests {
             .unwrap();
         let holder_pid = holder.id();
         let pid_file = lock.with_extension("pid");
-        let pending_file = lock.with_extension("pending");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while read_pid_at(&pid_file) != Some(holder_pid) {
             assert!(
@@ -915,8 +1005,11 @@ mod tests {
             .spawn()
             .unwrap();
         let survivor_pid = survivor.id();
+        let pending_entry = lock
+            .with_extension("pending.d")
+            .join(survivor_pid.to_string());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while read_pid_at(&pending_file) != Some(survivor_pid) {
+        while !pending_entry.exists() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "survivor never claimed its place"
@@ -935,7 +1028,7 @@ mod tests {
             _ => panic!("an ordinary launch reuses the pending survivor"),
         }
         // B wakes, takes the lock, and is recorded as its holder.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while read_pid_at(&pid_file) != Some(survivor_pid) {
             assert!(
                 std::time::Instant::now() < deadline,
