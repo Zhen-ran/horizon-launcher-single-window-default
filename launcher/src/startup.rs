@@ -215,10 +215,11 @@ fn watch_for_launcher_lock(path: std::path::PathBuf) {
 
 /// Platform attempt to bring the open launcher's window forward, for a second launch
 /// whose focus request the open window did not answer: Windows points at the holder's
-/// window, macOS activates the running app by pid (and says so in a dialog when that
-/// fails). Linux has no portable way to raise another process's window and shows
-/// nothing: the open window answering the request itself is the mechanism there.
-/// Whether it worked does not change the outcome: the second launch opens nothing.
+/// window, macOS activates the running app by pid. Linux has no portable way to raise
+/// another process's window: the open window answering the request itself is the
+/// mechanism there. No platform shows a notification, popup or dialog for a second
+/// launch. Whether it worked does not change the outcome: the second launch opens
+/// nothing either way.
 #[cfg(windows)]
 fn focus_open_window(holder: Option<u32>) -> bool {
     use windows_sys::Win32::Foundation::HWND;
@@ -303,38 +304,24 @@ fn focus_open_window(holder: Option<u32>) -> bool {
 
 #[cfg(target_os = "macos")]
 fn focus_open_window(holder: Option<u32>) -> bool {
-    if let Some(pid) = holder {
-        let activated = std::process::Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                &format!(
-                    "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
-                ),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-        if activated {
-            return true;
-        }
-    }
-    let escape = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
-    let text = escape(tr("Horizon Launcher is already open."));
-    let title = escape(tr("Horizon Launcher"));
-    let ok = escape(tr("OK"));
-    let _ = std::process::Command::new("/usr/bin/osascript")
+    // Activating the holder's app is the whole attempt: no dialog when it is
+    // refused. The open window answering the focus request itself is the primary
+    // path (bring_open_window_forward); this is only its fallback.
+    let Some(pid) = holder else {
+        return false;
+    };
+    std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
             &format!(
-                "display dialog \"{text}\" with title \"{title}\" buttons {{\"{ok}\"}} default button \"{ok}\""
+                "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
             ),
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
-    false
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -428,9 +415,9 @@ fn attend_focus_requests(
 
 /// Brings the open launcher forward for a second launch and says whether it
 /// confidently did: the open window answers a focus request itself first;
-/// failing that, the platform helper gets its attempt. On Windows a launch
-/// still unconfirmed after both says so in a dialog, rather than a shortcut
-/// click that appears to do nothing.
+/// failing that, the platform helper gets its attempt. Nothing is shown when
+/// neither lands: no notification, popup or dialog on any platform, the launch
+/// simply exits quietly.
 fn bring_open_window_forward(holder: Option<u32>, lock_path: &std::path::Path) -> bool {
     let request_path = lock_path.with_extension("focus");
     let ack_path = lock_path.with_extension("focus-ack");
@@ -446,31 +433,7 @@ fn bring_open_window_forward(holder: Option<u32>, lock_path: &std::path::Path) -
     if focus_open_window(holder) {
         return true;
     }
-    #[cfg(windows)]
-    already_open_dialog();
     false
-}
-
-/// Windows' word for a launch nobody could confirm: the launcher is open, it
-/// just would not come forward.
-#[cfg(windows)]
-fn already_open_dialog() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
-    let wide = |text: &str| {
-        text.encode_utf16()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>()
-    };
-    let text = wide(tr("Horizon Launcher is already open."));
-    let title = wide(tr("Horizon Launcher"));
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONINFORMATION,
-        );
-    }
 }
 
 /// A launch this process spawned to replace itself (a restart, or the update
